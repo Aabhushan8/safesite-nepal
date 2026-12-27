@@ -1,0 +1,68 @@
+import unittest
+
+from safesite_nepal.checks import evaluate
+
+GOOD_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Set-Cookie": "session=abc; Secure; HttpOnly; SameSite=Lax",
+    "Server": "nginx",
+}
+
+
+def statuses(report):
+    return {f.check: f.status for f in report.findings}
+
+
+class TestEvaluate(unittest.TestCase):
+    def test_good_site_scores_a(self):
+        report = evaluate("https://example.com", "https://example.com/", 200, GOOD_HEADERS)
+        self.assertEqual(report.grade, "A")
+        self.assertTrue(all(s == "pass" for s in statuses(report).values()))
+
+    def test_plain_http_fails_https(self):
+        report = evaluate("http://example.com", "http://example.com/", 200, {})
+        self.assertEqual(statuses(report)["https"], "fail")
+        self.assertEqual(statuses(report)["csp"], "fail")
+        self.assertLess(report.score, 50)
+
+    def test_unsafe_inline_csp_warns(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Content-Security-Policy"] = "default-src 'self' 'unsafe-inline'"
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["csp"], "warn")
+
+    def test_cookie_flags(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Set-Cookie"] = "session=abc; Path=/"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["cookies"], "warn")
+        detail = [f.detail for f in report.findings if f.check == "cookies"][0]
+        self.assertIn("Secure", detail)
+        self.assertIn("HttpOnly", detail)
+
+    def test_version_disclosure(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Server"] = "Apache/2.4.49 (Ubuntu)"
+        headers["X-Powered-By"] = "PHP/7.4.3"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["version-disclosure"], "warn")
+
+    def test_header_names_case_insensitive(self):
+        headers = {k.lower(): v for k, v in GOOD_HEADERS.items()}
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(report.grade, "A")
+
+    def test_to_dict_shape(self):
+        report = evaluate("https://x.test", "https://x.test/", 200, GOOD_HEADERS)
+        data = report.to_dict()
+        self.assertEqual(data["grade"], "A")
+        self.assertTrue(data["findings"])
+
+
+if __name__ == "__main__":
+    unittest.main()

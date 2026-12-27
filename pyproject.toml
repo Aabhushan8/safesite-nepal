@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "safesite-nepal"
+version = "0.1.0"
+description = "Passive website security checks for small sites — one request, a grade, and the exact fixes."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Aabhushan Ghimire" }]
+keywords = ["security", "headers", "website", "nepal", "checker"]
+
+[project.scripts]
+safesite = "safesite_nepal.cli:main"
+
+[tool.setuptools]
+packages = ["safesite_nepal"]

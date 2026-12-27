@@ -1,0 +1,204 @@
+"""Passive security-header and cookie checks.
+
+SafeSite Nepal makes exactly one normal HTTP(S) request to the URL you give
+it — the same request a browser makes — and grades what the server sends
+back. It does not scan ports, brute-force paths, or probe for vulnerabilities.
+Only check sites you own or have permission to test.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Finding:
+    check: str
+    status: str  # "pass", "warn", or "fail"
+    detail: str
+    fix: str = ""
+
+
+@dataclass
+class Report:
+    url: str
+    final_url: str
+    status_code: int
+    findings: list[Finding] = field(default_factory=list)
+
+    @property
+    def score(self) -> int:
+        """0-100. Pass = full points, warn = half, fail = none."""
+        if not self.findings:
+            return 0
+        points = {"pass": 1.0, "warn": 0.5, "fail": 0.0}
+        earned = sum(points[f.status] for f in self.findings)
+        return round(100 * earned / len(self.findings))
+
+    @property
+    def grade(self) -> str:
+        s = self.score
+        if s >= 90:
+            return "A"
+        if s >= 75:
+            return "B"
+        if s >= 60:
+            return "C"
+        if s >= 40:
+            return "D"
+        return "F"
+
+    def to_dict(self) -> dict:
+        return {
+            "url": self.url,
+            "final_url": self.final_url,
+            "status_code": self.status_code,
+            "score": self.score,
+            "grade": self.grade,
+            "findings": [
+                {
+                    "check": f.check,
+                    "status": f.status,
+                    "detail": f.detail,
+                    "fix": f.fix,
+                }
+                for f in self.findings
+            ],
+        }
+
+
+def _header(headers: dict, name: str) -> str | None:
+    for key, value in headers.items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Report:
+    """Grade a response. `headers` maps header names to values; a
+    `set-cookie` value may contain several cookies separated by newlines."""
+    report = Report(url=url, final_url=final_url, status_code=status_code)
+    add = report.findings.append
+
+    # HTTPS
+    if final_url.lower().startswith("https://"):
+        add(Finding("https", "pass", "Site is served over HTTPS."))
+    else:
+        add(Finding(
+            "https", "fail",
+            "Site is served over plain HTTP — traffic can be read or changed in transit.",
+            "Get a free TLS certificate (e.g. Let's Encrypt) and redirect HTTP to HTTPS.",
+        ))
+
+    # HSTS (only meaningful over HTTPS)
+    hsts = _header(headers, "strict-transport-security")
+    if hsts:
+        add(Finding("hsts", "pass", f"Strict-Transport-Security is set ({hsts})."))
+    elif final_url.lower().startswith("https://"):
+        add(Finding(
+            "hsts", "warn",
+            "No Strict-Transport-Security header — browsers may still try HTTP first.",
+            "Add: Strict-Transport-Security: max-age=31536000; includeSubDomains",
+        ))
+
+    # Content-Security-Policy
+    csp = _header(headers, "content-security-policy")
+    if csp:
+        if "unsafe-inline" in csp or "unsafe-eval" in csp:
+            add(Finding(
+                "csp", "warn",
+                "Content-Security-Policy allows unsafe-inline/unsafe-eval, which weakens XSS protection.",
+                "Remove 'unsafe-inline' and 'unsafe-eval'; use nonces or hashes for inline scripts.",
+            ))
+        else:
+            add(Finding("csp", "pass", "Content-Security-Policy is set."))
+    else:
+        add(Finding(
+            "csp", "fail",
+            "No Content-Security-Policy — injected scripts would run unrestricted.",
+            "Start with: Content-Security-Policy: default-src 'self' and relax only what breaks.",
+        ))
+
+    # X-Content-Type-Options
+    xcto = _header(headers, "x-content-type-options")
+    if xcto and xcto.strip().lower() == "nosniff":
+        add(Finding("x-content-type-options", "pass", "X-Content-Type-Options: nosniff is set."))
+    else:
+        add(Finding(
+            "x-content-type-options", "warn",
+            "Missing X-Content-Type-Options: nosniff — browsers may MIME-sniff uploads into scripts.",
+            "Add: X-Content-Type-Options: nosniff",
+        ))
+
+    # Clickjacking protection
+    xfo = _header(headers, "x-frame-options")
+    frame_ancestors = csp and "frame-ancestors" in csp.lower()
+    if xfo or frame_ancestors:
+        add(Finding("clickjacking", "pass", "Framing is restricted (X-Frame-Options or CSP frame-ancestors)."))
+    else:
+        add(Finding(
+            "clickjacking", "warn",
+            "No X-Frame-Options or CSP frame-ancestors — the site can be framed by attackers (clickjacking).",
+            "Add: X-Frame-Options: SAMEORIGIN (or frame-ancestors 'self' in your CSP).",
+        ))
+
+    # Referrer-Policy
+    if _header(headers, "referrer-policy"):
+        add(Finding("referrer-policy", "pass", "Referrer-Policy is set."))
+    else:
+        add(Finding(
+            "referrer-policy", "warn",
+            "No Referrer-Policy — full URLs may leak to third-party sites.",
+            "Add: Referrer-Policy: strict-origin-when-cross-origin",
+        ))
+
+    # Permissions-Policy
+    if _header(headers, "permissions-policy"):
+        add(Finding("permissions-policy", "pass", "Permissions-Policy is set."))
+    else:
+        add(Finding(
+            "permissions-policy", "warn",
+            "No Permissions-Policy — embedded content can request camera/mic/location by default.",
+            "Add e.g.: Permissions-Policy: camera=(), microphone=(), geolocation=()",
+        ))
+
+    # Cookies
+    raw_cookies = _header(headers, "set-cookie")
+    if raw_cookies:
+        cookies = [c.strip() for c in raw_cookies.split("\n") if c.strip()]
+        problems = []
+        for cookie in cookies:
+            name = cookie.split("=", 1)[0]
+            low = cookie.lower()
+            missing = []
+            if "secure" not in low:
+                missing.append("Secure")
+            if "httponly" not in low:
+                missing.append("HttpOnly")
+            if "samesite" not in low:
+                missing.append("SameSite")
+            if missing:
+                problems.append(f"{name} missing {', '.join(missing)}")
+        if problems:
+            add(Finding(
+                "cookies", "warn",
+                "Cookie flags incomplete: " + "; ".join(problems) + ".",
+                "Set Secure, HttpOnly and SameSite=Lax (or Strict) on session cookies.",
+            ))
+        else:
+            add(Finding("cookies", "pass", "All cookies set Secure, HttpOnly and SameSite."))
+
+    # Server version disclosure
+    server = _header(headers, "server")
+    powered = _header(headers, "x-powered-by")
+    disclosed = [v for v in (server, powered) if v and any(ch.isdigit() for ch in v)]
+    if disclosed:
+        add(Finding(
+            "version-disclosure", "warn",
+            f"Server reveals version details ({'; '.join(disclosed)}) — helps attackers pick exploits.",
+            "Hide or genericise Server / X-Powered-By headers in your server config.",
+        ))
+    else:
+        add(Finding("version-disclosure", "pass", "No server version details disclosed."))
+
+    return report
