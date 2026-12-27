@@ -29,6 +29,31 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(statuses(report)["csp"], "fail")
         self.assertLess(report.score, 50)
 
+    def test_hsts_max_age_zero_warns(self):
+        # max-age=0 switches HSTS off — presence alone must not pass.
+        headers = dict(GOOD_HEADERS)
+        headers["Strict-Transport-Security"] = "max-age=0"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["hsts"], "warn")
+
+    def test_hsts_short_max_age_warns(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Strict-Transport-Security"] = "max-age=86400; includeSubDomains"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["hsts"], "warn")
+
+    def test_hsts_without_max_age_warns(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Strict-Transport-Security"] = "includeSubDomains"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["hsts"], "warn")
+
+    def test_hsts_long_max_age_passes_case_insensitive(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Strict-Transport-Security"] = "MAX-AGE=15552000"
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        self.assertEqual(statuses(report)["hsts"], "pass")
+
     def test_unsafe_inline_csp_warns(self):
         headers = dict(GOOD_HEADERS)
         headers["Content-Security-Policy"] = "default-src 'self' 'unsafe-inline'"

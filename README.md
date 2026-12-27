@@ -53,7 +53,8 @@ HTTP 200 · Score 62/100 · Grade C
 ## What it checks
 
 - HTTPS is actually used after redirects
-- `Strict-Transport-Security` (HSTS)
+- `Strict-Transport-Security` (HSTS), including max-age strength —
+  `max-age=0` (HSTS switched off) and short policies warn instead of passing
 - `Content-Security-Policy`, including `unsafe-inline` / `unsafe-eval`
 - `X-Content-Type-Options: nosniff`
 - Clickjacking protection (`X-Frame-Options` / CSP `frame-ancestors`)

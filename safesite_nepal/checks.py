@@ -74,6 +74,21 @@ def _header(headers: dict, name: str) -> str | None:
     return None
 
 
+def _hsts_max_age(value: str) -> int | None:
+    """Extract max-age (seconds) from an STS header value, or None.
+
+    Directives are `;`-separated; names are case-insensitive and the value
+    may be quoted. Per RFC 6797 a policy without a valid max-age is ignored
+    by browsers, so anything unparseable returns None.
+    """
+    for directive in value.split(";"):
+        name, sep, raw = directive.partition("=")
+        if sep and name.strip().lower() == "max-age":
+            raw = raw.strip().strip('"')
+            return int(raw) if raw.isdigit() else None
+    return None
+
+
 def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Report:
     """Grade a response. `headers` maps header names to values; a
     `set-cookie` value may contain several cookies separated by newlines."""
@@ -90,10 +105,35 @@ def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Repor
             "Get a free TLS certificate (e.g. Let's Encrypt) and redirect HTTP to HTTPS.",
         ))
 
-    # HSTS (only meaningful over HTTPS)
+    # HSTS (only meaningful over HTTPS). Presence alone is not enough:
+    # max-age=0 switches HSTS off, and a short max-age leaves long windows
+    # where browsers will happily fall back to HTTP. 180 days is the
+    # threshold Mozilla Observatory uses for a passing policy.
     hsts = _header(headers, "strict-transport-security")
     if hsts:
-        add(Finding("hsts", "pass", f"Strict-Transport-Security is set ({hsts})."))
+        max_age = _hsts_max_age(hsts)
+        if max_age is None:
+            add(Finding(
+                "hsts", "warn",
+                f"Strict-Transport-Security has no readable max-age ({hsts}) — browsers will ignore it.",
+                "Add: Strict-Transport-Security: max-age=31536000; includeSubDomains",
+            ))
+        elif max_age == 0:
+            add(Finding(
+                "hsts", "warn",
+                "Strict-Transport-Security max-age=0 disables HSTS — browsers may still try HTTP first.",
+                "Set a long max-age: Strict-Transport-Security: max-age=31536000; includeSubDomains",
+            ))
+        elif max_age < 15552000:  # 180 days
+            add(Finding(
+                "hsts", "warn",
+                f"Strict-Transport-Security max-age is only {max_age} seconds "
+                f"(~{max_age // 86400} day{'s' if max_age // 86400 != 1 else ''}) "
+                "— too short to protect returning visitors.",
+                "Raise it to at least 15552000 (180 days), ideally 31536000 (one year).",
+            ))
+        else:
+            add(Finding("hsts", "pass", f"Strict-Transport-Security is set ({hsts})."))
     elif final_url.lower().startswith("https://"):
         add(Finding(
             "hsts", "warn",
