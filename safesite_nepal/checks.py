@@ -89,6 +89,28 @@ def _hsts_max_age(value: str) -> int | None:
     return None
 
 
+def _cookie_attributes(cookie: str) -> tuple[str, dict[str, str | None]]:
+    """Split one Set-Cookie value into (name, attributes).
+
+    The first ``;``-separated segment is the ``name=value`` pair; every
+    later segment is an attribute, either a flag (``Secure``) or a
+    ``name=value`` pair (``SameSite=Lax``). Attribute names are
+    case-insensitive, so they are returned lower-cased; a flag's value
+    is None. Parsing this way — instead of searching the whole string —
+    means a cookie *named* ``secure_token`` or a value containing the
+    word "httponly" cannot masquerade as the real flags.
+    """
+    segments = cookie.split(";")
+    name = segments[0].split("=", 1)[0].strip()
+    attributes: dict[str, str | None] = {}
+    for segment in segments[1:]:
+        attr_name, sep, attr_value = segment.partition("=")
+        attr_name = attr_name.strip().lower()
+        if attr_name:
+            attributes[attr_name] = attr_value.strip() if sep else None
+    return name, attributes
+
+
 def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Report:
     """Grade a response. `headers` maps header names to values; a
     `set-cookie` value may contain several cookies separated by newlines."""
@@ -202,23 +224,39 @@ def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Repor
             "Add e.g.: Permissions-Policy: camera=(), microphone=(), geolocation=()",
         ))
 
-    # Cookies
+    # Cookies. Attributes are parsed properly (see _cookie_attributes):
+    # a substring search would pass a cookie merely *named* secure_token.
+    # SameSite also needs a real value — browsers ignore an unrecognised
+    # one, and SameSite=None without Secure is rejected outright, so the
+    # cookie silently never gets stored.
     raw_cookies = _header(headers, "set-cookie")
     if raw_cookies:
         cookies = [c.strip() for c in raw_cookies.split("\n") if c.strip()]
         problems = []
         for cookie in cookies:
-            name = cookie.split("=", 1)[0]
-            low = cookie.lower()
+            name, attributes = _cookie_attributes(cookie)
             missing = []
-            if "secure" not in low:
+            if "secure" not in attributes:
                 missing.append("Secure")
-            if "httponly" not in low:
+            if "httponly" not in attributes:
                 missing.append("HttpOnly")
-            if "samesite" not in low:
+            if "samesite" not in attributes:
                 missing.append("SameSite")
             if missing:
                 problems.append(f"{name} missing {', '.join(missing)}")
+            if "samesite" in attributes:
+                samesite = (attributes["samesite"] or "").lower()
+                if samesite not in ("lax", "strict", "none"):
+                    shown = attributes["samesite"] or "(no value)"
+                    problems.append(
+                        f"{name} has invalid SameSite value {shown!r} "
+                        "— browsers ignore it"
+                    )
+                elif samesite == "none" and "secure" not in attributes:
+                    problems.append(
+                        f"{name} sets SameSite=None without Secure "
+                        "— browsers reject that cookie"
+                    )
         if problems:
             add(Finding(
                 "cookies", "warn",

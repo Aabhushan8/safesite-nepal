@@ -59,7 +59,10 @@ HTTP 200 · Score 62/100 · Grade C
 - `X-Content-Type-Options: nosniff`
 - Clickjacking protection (`X-Frame-Options` / CSP `frame-ancestors`)
 - `Referrer-Policy` and `Permissions-Policy`
-- Cookie flags: `Secure`, `HttpOnly`, `SameSite`
+- Cookie flags: `Secure`, `HttpOnly`, `SameSite` — attributes are parsed,
+  not substring-matched, so a cookie named `secure_token` doesn't fake the
+  flags; an invalid `SameSite` value and `SameSite=None` without `Secure`
+  (which browsers reject) warn too
 - Server version disclosure (`Server`, `X-Powered-By`)
 
 ## Roadmap

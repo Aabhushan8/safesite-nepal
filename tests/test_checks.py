@@ -70,6 +70,60 @@ class TestEvaluate(unittest.TestCase):
         self.assertIn("Secure", detail)
         self.assertIn("HttpOnly", detail)
 
+    def _cookie_finding(self, set_cookie):
+        headers = dict(GOOD_HEADERS)
+        headers["Set-Cookie"] = set_cookie
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        return [f for f in report.findings if f.check == "cookies"][0]
+
+    def test_cookie_name_and_value_cannot_fake_flags(self):
+        # "secure" in the name and "httponly"/"samesite" in the value are
+        # not attributes — a substring search used to pass this cookie.
+        finding = self._cookie_finding("secure_token=httponly_samesite; Path=/")
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("Secure", finding.detail)
+        self.assertIn("HttpOnly", finding.detail)
+        self.assertIn("SameSite", finding.detail)
+
+    def test_cookie_attribute_names_case_insensitive(self):
+        finding = self._cookie_finding(
+            "session=abc; SECURE; HttpOnly; samesite=STRICT; Path=/"
+        )
+        self.assertEqual(finding.status, "pass")
+
+    def test_samesite_none_without_secure_warns(self):
+        # Browsers reject SameSite=None cookies that lack Secure.
+        finding = self._cookie_finding("session=abc; HttpOnly; SameSite=None")
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("SameSite=None without Secure", finding.detail)
+
+    def test_samesite_none_with_secure_passes(self):
+        finding = self._cookie_finding(
+            "session=abc; Secure; HttpOnly; SameSite=None"
+        )
+        self.assertEqual(finding.status, "pass")
+
+    def test_invalid_samesite_value_warns(self):
+        finding = self._cookie_finding(
+            "session=abc; Secure; HttpOnly; SameSite=Banana"
+        )
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("invalid SameSite", finding.detail)
+
+    def test_samesite_without_value_warns(self):
+        finding = self._cookie_finding("session=abc; Secure; HttpOnly; SameSite")
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("invalid SameSite", finding.detail)
+
+    def test_one_bad_cookie_among_good_warns(self):
+        finding = self._cookie_finding(
+            "session=abc; Secure; HttpOnly; SameSite=Lax\n"
+            "tracker=xyz; Path=/"
+        )
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("tracker missing", finding.detail)
+        self.assertNotIn("session missing", finding.detail)
+
     def test_version_disclosure(self):
         headers = dict(GOOD_HEADERS)
         headers["Server"] = "Apache/2.4.49 (Ubuntu)"
