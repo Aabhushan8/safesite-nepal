@@ -163,10 +163,17 @@ def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Repor
             "Add: Strict-Transport-Security: max-age=31536000; includeSubDomains",
         ))
 
-    # Content-Security-Policy
+    # Content-Security-Policy. A report-only policy is a useful drafting
+    # step, but browsers only *report* violations of it — they block
+    # nothing — so on its own it must warn, not pass (and not read as
+    # "no CSP", which would send the owner looking for a header they
+    # already send). Report-only alongside an enforced policy is fine:
+    # that is how a stricter draft is tested before enforcing it.
     csp = _header(headers, "content-security-policy")
-    if csp:
-        if "unsafe-inline" in csp or "unsafe-eval" in csp:
+    csp_report_only = _header(headers, "content-security-policy-report-only")
+    if csp and csp.strip():
+        lowered = csp.lower()
+        if "unsafe-inline" in lowered or "unsafe-eval" in lowered:
             add(Finding(
                 "csp", "warn",
                 "Content-Security-Policy allows unsafe-inline/unsafe-eval, which weakens XSS protection.",
@@ -174,6 +181,16 @@ def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Repor
             ))
         else:
             add(Finding("csp", "pass", "Content-Security-Policy is set."))
+    elif csp_report_only and csp_report_only.strip():
+        add(Finding(
+            "csp", "warn",
+            "Only Content-Security-Policy-Report-Only is set — browsers "
+            "report violations but do not block anything, so injected "
+            "scripts would still run.",
+            "Once the reports look clean, send the same policy as an "
+            "enforcing Content-Security-Policy header (you can keep a "
+            "stricter draft in report-only alongside it).",
+        ))
     else:
         add(Finding(
             "csp", "fail",
@@ -192,7 +209,8 @@ def evaluate(url: str, final_url: str, status_code: int, headers: dict) -> Repor
             "Add: X-Content-Type-Options: nosniff",
         ))
 
-    # Clickjacking protection
+    # Clickjacking protection. Only the *enforced* CSP counts here:
+    # frame-ancestors in a report-only policy is ignored by browsers.
     xfo = _header(headers, "x-frame-options")
     frame_ancestors = csp and "frame-ancestors" in csp.lower()
     if xfo or frame_ancestors:

@@ -55,7 +55,10 @@ HTTP 200 · Score 62/100 · Grade C
 - HTTPS is actually used after redirects
 - `Strict-Transport-Security` (HSTS), including max-age strength —
   `max-age=0` (HSTS switched off) and short policies warn instead of passing
-- `Content-Security-Policy`, including `unsafe-inline` / `unsafe-eval`
+- `Content-Security-Policy`, including `unsafe-inline` / `unsafe-eval` —
+  a `Content-Security-Policy-Report-Only` policy on its own warns (it
+  reports violations but blocks nothing, and its `frame-ancestors` is
+  ignored); report-only alongside an enforced policy is fine
 - `X-Content-Type-Options: nosniff`
 - Clickjacking protection (`X-Frame-Options` / CSP `frame-ancestors`)
 - `Referrer-Policy` and `Permissions-Policy`

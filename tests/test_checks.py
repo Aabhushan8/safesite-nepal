@@ -61,6 +61,56 @@ class TestEvaluate(unittest.TestCase):
         report = evaluate("https://x.test", "https://x.test/", 200, headers)
         self.assertEqual(statuses(report)["csp"], "warn")
 
+    def _csp_finding(self, headers):
+        report = evaluate("https://x.test", "https://x.test/", 200, headers)
+        return [f for f in report.findings if f.check == "csp"][0], report
+
+    def test_report_only_csp_warns_not_fails(self):
+        # Report-only reports violations but blocks nothing — it is a
+        # draft, so warn (not pass, and not "no CSP" fail either).
+        headers = dict(GOOD_HEADERS)
+        del headers["Content-Security-Policy"]
+        headers["content-security-policy-report-only"] = "default-src 'self'"
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+        finding, _ = self._csp_finding(headers)
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("Report-Only", finding.detail)
+        self.assertIn("do not block", finding.detail)
+
+    def test_report_only_frame_ancestors_does_not_stop_clickjacking(self):
+        # Browsers ignore frame-ancestors in a report-only policy.
+        headers = dict(GOOD_HEADERS)
+        del headers["Content-Security-Policy"]
+        headers["Content-Security-Policy-Report-Only"] = (
+            "default-src 'self'; frame-ancestors 'none'"
+        )
+        _, report = self._csp_finding(headers)
+        self.assertEqual(statuses(report)["clickjacking"], "warn")
+
+    def test_enforced_csp_with_report_only_draft_passes(self):
+        # Testing a stricter draft in report-only next to the enforced
+        # policy is good practice and must not be penalised.
+        headers = dict(GOOD_HEADERS)
+        headers["Content-Security-Policy-Report-Only"] = "default-src 'none'"
+        finding, _ = self._csp_finding(headers)
+        self.assertEqual(finding.status, "pass")
+
+    def test_report_only_does_not_rescue_unsafe_enforced_csp(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Content-Security-Policy"] = "default-src 'self' 'unsafe-eval'"
+        headers["Content-Security-Policy-Report-Only"] = "default-src 'self'"
+        finding, _ = self._csp_finding(headers)
+        self.assertEqual(finding.status, "warn")
+        self.assertIn("unsafe", finding.detail)
+
+    def test_empty_csp_headers_count_as_missing(self):
+        headers = dict(GOOD_HEADERS)
+        headers["Content-Security-Policy"] = "  "
+        headers["Content-Security-Policy-Report-Only"] = ""
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+        finding, _ = self._csp_finding(headers)
+        self.assertEqual(finding.status, "fail")
+
     def test_cookie_flags(self):
         headers = dict(GOOD_HEADERS)
         headers["Set-Cookie"] = "session=abc; Path=/"
